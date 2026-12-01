@@ -68,3 +68,26 @@ ALTER TABLE emi_tracker ENABLE ROW LEVEL SECURITY;
 -- 9. Allow all operations on emi_tracker (personal app)
 CREATE POLICY "Allow all on emi_tracker"
   ON emi_tracker FOR ALL USING (true) WITH CHECK (true);
+
+
+-- ═══════════════════════════════════════════════════════════
+-- UPGRADE: Credit Card Bill Cycle Clearance Tracking
+-- Run this in your Supabase SQL Editor
+-- ═══════════════════════════════════════════════════════════
+
+-- 10. Credit Card cleared bill cycles table
+CREATE TABLE IF NOT EXISTS cc_bills (
+  cycle_key   TEXT        PRIMARY KEY,
+  cycle_start DATE        NOT NULL,
+  cycle_end   DATE        NOT NULL,
+  is_cleared  BOOLEAN     NOT NULL DEFAULT false,
+  cleared_at  TIMESTAMPTZ,
+  created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 11. Enable RLS on cc_bills
+ALTER TABLE cc_bills ENABLE ROW LEVEL SECURITY;
+
+-- 12. Allow all operations on cc_bills (personal app)
+CREATE POLICY "Allow all on cc_bills"
+  ON cc_bills FOR ALL USING (true) WITH CHECK (true);

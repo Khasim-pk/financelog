@@ -69,9 +69,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
 // ─── Utility Helpers ───────────────────────────────────────────────────────────
 
-/** Returns today as YYYY-MM-DD */
+/** Format a Date object as local YYYY-MM-DD */
+function localDateStr(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+}
+
+/** Returns today as local YYYY-MM-DD */
 function todayStr() {
-    return new Date().toISOString().split('T')[0];
+    return localDateStr(new Date());
 }
 
 /** Format a number as Indian currency: ₹1,23,456 */
@@ -453,6 +461,25 @@ function renderCategoryBreakdown(expenses, totalExp) {
 
 // ─── Payment Mode Breakdown (with CC Billing Cycle) ───────────────────────────
 
+/** Build 16th-to-15th billing cycle metadata ending in (endYear, endMonthIdx) */
+function getCCCycle(endYear, endMonthIdx) {
+    const start = new Date(endYear, endMonthIdx - 1, 16);
+    const end = new Date(endYear, endMonthIdx, 15);
+    const key = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}`;
+    return {
+        key,
+        startStr: localDateStr(start),
+        endStr: localDateStr(end),
+        label: `${shortDateLabel(start)} – ${shortDateLabel(end)}`,
+    };
+}
+
+/** Map a YYYY-MM-DD transaction date to its 16th-to-15th billing cycle */
+function getCCCycleForDate(dateStr) {
+    const [y, m, d] = dateStr.split('-').map(Number);
+    return d >= 16 ? getCCCycle(y, m) : getCCCycle(y, m - 1);
+}
+
 async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
     const el = document.getElementById('payment-breakdown');
 
@@ -474,82 +501,110 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
             <div class="pay-amount">${inr(amt)}</div>
         </div>`);
 
-    // ── Credit Card billing cycle block ──────────────────────────────────────
-    // Determine which billing cycle(s) end(s) in this calendar month:
-    // Bill A: ends on 15th of calMonth  → starts on 16th of prev month
-    // After the 16th, a 2nd cycle (Bill B) is accumulating:
-    // Bill B: starts on 16th of calMonth → ends on 15th of next month
+    // ── Credit Card billing cycle block (16th → 15th) ──────────────────────
+    const now = new Date();
+    const todayY = now.getFullYear();
+    const todayM = now.getMonth();
+    const todayD = now.getDate();
+    const isCurrentMonth = (calYear === todayY && calMonthIdx === todayM);
 
-    const isCurrentMonth = (calYear === new Date().getFullYear() &&
-        calMonthIdx === new Date().getMonth());
-    const todayDay = new Date().getDate();
+    const ccRows = [];
 
-    // Bill A: (prev month 16th) → (this month 15th)
-    const billAFrom = new Date(calYear, calMonthIdx - 1, 16);
-    const billATo = new Date(calYear, calMonthIdx, 15);
+    if (isCurrentMonth) {
+        // On current month: show all un-cleared closed bills + the in-progress cycle
+        const inProgressCycle = getCCCycle(todayY, todayD >= 16 ? todayM + 1 : todayM);
 
-    const billAFromStr = billAFrom.toISOString().split('T')[0];
-    const billAToStr = billATo.toISOString().split('T')[0];
+        const [txRes, clearedRes] = await Promise.all([
+            db.from('transactions')
+                .select('amount, date')
+                .eq('type', 'expense')
+                .eq('payment_mode', 'Credit Card')
+                .lte('date', inProgressCycle.endStr),
+            db.from('cc_bills')
+                .select('cycle_key')
+                .eq('is_cleared', true),
+        ]);
 
-    // Fetch Bill A CC transactions
-    const { data: ccDataA } = await db
-        .from('transactions')
-        .select('amount')
-        .eq('payment_mode', 'Credit Card')
-        .gte('date', billAFromStr)
-        .lte('date', billAToStr);
+        if (clearedRes.error) {
+            console.warn('cc_bills lookup failed:', clearedRes.error.message);
+        }
 
-    const billATotal = (ccDataA || []).reduce((s, t) => s + parseFloat(t.amount), 0);
+        const clearedKeys = new Set((clearedRes.data || []).map(r => r.cycle_key));
+        const cycleMap = {};
 
-    const billALabel = `${shortDateLabel(billAFrom)} – ${shortDateLabel(billATo)}`;
+        (txRes.data || []).forEach(t => {
+            const cycle = getCCCycleForDate(t.date);
+            if (!cycleMap[cycle.key]) {
+                cycleMap[cycle.key] = { cycle, total: 0 };
+            }
+            cycleMap[cycle.key].total += parseFloat(t.amount);
+        });
 
-    let ccHTML = '';
+        // Closed cycles (ended on or before the 15th prior to inProgressCycle)
+        const closedBills = Object.values(cycleMap)
+            .filter(({ cycle, total }) =>
+                cycle.key < inProgressCycle.key &&
+                total > 0 &&
+                !clearedKeys.has(cycle.key)
+            )
+            .sort((a, b) => a.cycle.key.localeCompare(b.cycle.key));
 
-    // Show Bill B only when viewing current month AND today ≥ 16th
-    if (isCurrentMonth && todayDay >= 16) {
-        const billBFrom = new Date(calYear, calMonthIdx, 16);
-        const billBTo = new Date(calYear, calMonthIdx + 1, 15);
+        closedBills.forEach(({ cycle, total }) => {
+            ccRows.push(`
+            <div class="cc-bill-row" id="cc-bill-${cycle.key}">
+                <span class="cc-bill-label">Bill: ${cycle.label}</span>
+                <div class="cc-bill-right">
+                    <span class="cc-bill-amount">${inr(total)}</span>
+                    <button class="cc-clear-btn" onclick="clearCCBill('${cycle.key}', '${cycle.startStr}', '${cycle.endStr}', '${cycle.label}', this)">Clear</button>
+                </div>
+            </div>`);
+        });
 
-        const billBFromStr = billBFrom.toISOString().split('T')[0];
-        const billBToStr = billBTo.toISOString().split('T')[0];
-
-        const { data: ccDataB } = await db
+        const inProgressTotal = cycleMap[inProgressCycle.key]?.total || 0;
+        if (inProgressTotal > 0) {
+            ccRows.push(`
+            <div class="cc-bill-row next">
+                <span class="cc-bill-label">Current: ${inProgressCycle.label}</span>
+                <div class="cc-bill-right">
+                    <span class="cc-bill-amount">${inr(inProgressTotal)}</span>
+                </div>
+            </div>`);
+        }
+    } else {
+        // Past/other months: show only that month's 16th-to-15th cycle total
+        const cycle = getCCCycle(calYear, calMonthIdx);
+        const { data: ccData } = await db
             .from('transactions')
             .select('amount')
+            .eq('type', 'expense')
             .eq('payment_mode', 'Credit Card')
-            .gte('date', billBFromStr)
-            .lte('date', billBToStr);
+            .gte('date', cycle.startStr)
+            .lte('date', cycle.endStr);
 
-        const billBTotal = (ccDataB || []).reduce((s, t) => s + parseFloat(t.amount), 0);
-        const billBLabel = `${shortDateLabel(billBFrom)} – ${shortDateLabel(billBTo)}`;
-
-        ccHTML = `
-        <div class="pay-item cc-bill-item">
-            <div class="cc-bill-section">
-                <div class="cc-bill-header">💳 Credit Card</div>
-                <div class="cc-bill-row">
-                    <span class="cc-bill-label">Bill: ${billALabel}</span>
-                    <span class="cc-bill-amount">${inr(billATotal)}</span>
+        const billTotal = (ccData || []).reduce((s, t) => s + parseFloat(t.amount), 0);
+        if (billTotal > 0) {
+            ccRows.push(`
+            <div class="cc-bill-row">
+                <span class="cc-bill-label">Bill: ${cycle.label}</span>
+                <div class="cc-bill-right">
+                    <span class="cc-bill-amount">${inr(billTotal)}</span>
                 </div>
-                <div class="cc-bill-divider"></div>
-                <div class="cc-bill-row next">
-                    <span class="cc-bill-label">Next: ${billBLabel}</span>
-                    <span class="cc-bill-amount">${inr(billBTotal)}</span>
-                </div>
-            </div>
-        </div>`;
-    } else if (billATotal > 0) {
-        ccHTML = `
-        <div class="pay-item cc-bill-item">
-            <div class="cc-bill-section">
-                <div class="cc-bill-header">💳 Credit Card</div>
-                <div class="cc-bill-row">
-                    <span class="cc-bill-label">Bill: ${billALabel}</span>
-                    <span class="cc-bill-amount">${inr(billATotal)}</span>
-                </div>
-            </div>
-        </div>`;
+            </div>`);
+        }
     }
+
+    // Discard stale render if the user navigated to another month mid-fetch
+    if (calYear !== summaryMonth.getFullYear() || calMonthIdx !== summaryMonth.getMonth()) {
+        return;
+    }
+
+    const ccHTML = ccRows.length > 0 ? `
+        <div class="pay-item cc-bill-item">
+            <div class="cc-bill-section">
+                <div class="cc-bill-header">💳 Credit Card</div>
+                ${ccRows.join('<div class="cc-bill-divider"></div>')}
+            </div>
+        </div>` : '';
 
     if (rows.length === 0 && !ccHTML) {
         el.innerHTML = '<p class="empty-state" style="padding:16px 0 24px">No data</p>';
@@ -557,6 +612,32 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
     }
 
     el.innerHTML = rows.join('') + ccHTML;
+}
+
+async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
+    if (!confirm(`Clear credit card bill (${label})?`)) return;
+
+    btn.disabled = true;
+    btn.textContent = 'Clearing…';
+
+    const { error } = await db.from('cc_bills').upsert({
+        cycle_key: cycleKey,
+        cycle_start: startStr,
+        cycle_end: endStr,
+        is_cleared: true,
+        cleared_at: new Date().toISOString(),
+    }, { onConflict: 'cycle_key' });
+
+    if (error) {
+        console.error('Clear CC bill error:', error);
+        btn.disabled = false;
+        btn.textContent = 'Clear';
+        toast('❌ Failed to clear bill');
+        return;
+    }
+
+    toast('✅ Bill cleared!');
+    await loadSummary();
 }
 
 // ─── Track View — Limits & EMI ─────────────────────────────────────────────────
