@@ -32,6 +32,7 @@ const ALL_CATS = [...EXPENSE_CATS, ...INCOME_CATS];
 // ─── App State ─────────────────────────────────────────────────────────────────
 
 let db;                          // Supabase client
+let authUser = null;
 let currentType = 'expense';  // 'expense' | 'income'
 let selectedCat = null;       // selected category id
 let selectedPay = 'UPI';      // 'UPI' | 'Cash' | 'Credit Card'
@@ -43,7 +44,7 @@ let selectedEMIIcon = '🏠';      // currently selected icon in Add EMI form
 
 // ─── Initialise ────────────────────────────────────────────────────────────────
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
 
     // Tell Telegram the app is ready and expand to full height
     if (window.Telegram?.WebApp) {
@@ -53,6 +54,32 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Create Supabase client (credentials come from config.js)
     db = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    const { data: { session } } = await db.auth.getSession();
+    if (session?.user) {
+        startApp(session.user);
+    } else {
+        showAuth();
+    }
+    db.auth.onAuthStateChange((_event, session) => {
+        if (session?.user) startApp(session.user);
+        else showAuth();
+    });
+});
+
+function showAuth() {
+    authUser = null;
+    document.getElementById('auth-screen').style.display = 'grid';
+    document.querySelector('.app').style.display = 'none';
+    document.querySelector('.bottom-nav').style.display = 'none';
+}
+
+function startApp(user) {
+    if (authUser?.id === user.id) return;
+    authUser = user;
+    document.getElementById('auth-screen').style.display = 'none';
+    document.querySelector('.app').style.display = '';
+    document.querySelector('.bottom-nav').style.display = '';
 
     // Set date picker to today
     document.getElementById('date-input').value = todayStr();
@@ -65,7 +92,25 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Run EMI auto-deduction on startup
     runEMIAutoDeduct();
-});
+}
+
+async function signIn(event) {
+    event.preventDefault();
+    const button = document.getElementById('auth-submit');
+    const errorEl = document.getElementById('auth-error');
+    button.disabled = true;
+    errorEl.textContent = '';
+    const { error } = await db.auth.signInWithPassword({
+        email: document.getElementById('auth-email').value.trim(),
+        password: document.getElementById('auth-password').value,
+    });
+    button.disabled = false;
+    if (error) errorEl.textContent = error.message;
+}
+
+async function signOut() {
+    await db.auth.signOut();
+}
 
 // ─── Utility Helpers ───────────────────────────────────────────────────────────
 
@@ -185,6 +230,7 @@ async function saveTransaction() {
     if (!date) { toast('⚠️ Please pick a date'); return; }
 
     const record = {
+        owner_id: authUser.id,
         type: currentType,
         amount: amount,
         category: selectedCat,
@@ -251,6 +297,7 @@ async function saveBudget() {
 
     const { error } = await db.from('budget_settings').upsert({
         id: 1,
+        owner_id: authUser.id,
         monthly_budget: monthly,
         weekly_budget: weekly,
         updated_at: new Date().toISOString(),
@@ -621,6 +668,7 @@ async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
     btn.textContent = 'Clearing…';
 
     const { error } = await db.from('cc_bills').upsert({
+        owner_id: authUser.id,
         cycle_key: cycleKey,
         cycle_start: startStr,
         cycle_end: endStr,
@@ -867,6 +915,7 @@ async function saveEMI() {
 
     // ---- RECORD FOR SUPABASE -----------------------------------------
     const record = {
+        owner_id: authUser.id,
         loan_name: name,
         loan_icon: icon,          // <-- use the selected icon
         total_amount: totalAmt,
