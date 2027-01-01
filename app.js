@@ -6,34 +6,23 @@
 // ─── Category Definitions ──────────────────────────────────────────────────────
 
 const EXPENSE_CATS = [
-    { id: 'emi', icon: '🏦', name: 'EMI' },
-    { id: 'bills', icon: '💡', name: 'Bills' },
-    { id: 'groceries', icon: '🛒', name: 'Groceries' },
-    { id: 'medical', icon: '💊', name: 'Medical' },
-    { id: 'fuel', icon: '⛽', name: 'Fuel' },
-    { id: 'food', icon: '🍽️', name: 'Outside Food' },
-    { id: 'snacks', icon: '☕', name: 'Snacks' },
-    { id: 'entertainment', icon: '🎬', name: 'Entertainment' },
-    { id: 'travel', icon: '✈️', name: 'Travel' },
-    { id: 'shopping', icon: '🛍️', name: 'Shopping' },
-    { id: 'subscriptions', icon: '📺', name: 'Subscriptions' },
-    { id: 'misc', icon: '📦', name: 'Misc' },
+    { id: 'bills', icon: '🧾', name: 'Bills & commitments', legacy: ['bills', 'emi'] },
+    { id: 'groceries', icon: '🛒', name: 'Groceries & household', legacy: ['groceries'] },
+    { id: 'food', icon: '🍽️', name: 'Food', legacy: ['food', 'snacks'] },
+    { id: 'travel', icon: '🚗', name: 'Travel & transport', legacy: ['fuel', 'travel'] },
+    { id: 'medical', icon: '💊', name: 'Health', legacy: ['medical'] },
+    { id: 'shopping', icon: '🛍️', name: 'Shopping & personal', legacy: ['shopping'] },
+    { id: 'subscriptions', icon: '📺', name: 'Subscriptions & entertainment', legacy: ['subscriptions', 'entertainment'] },
+    { id: 'misc', icon: '📦', name: 'Other', legacy: ['misc'] },
 ];
-
-const INCOME_CATS = [
-    { id: 'salary', icon: '💰', name: 'Salary' },
-    { id: 'rental', icon: '🏠', name: 'Rental' },
-    { id: 'freelance', icon: '💼', name: 'Freelance' },
-    { id: 'other', icon: '💵', name: 'Other' },
-];
-
-const ALL_CATS = [...EXPENSE_CATS, ...INCOME_CATS];
+const LEGACY_CATS = [{ id: 'emi', icon: '🧾', name: 'Bills & commitments' }, { id: 'snacks', icon: '🍽️', name: 'Food' }, { id: 'entertainment', icon: '📺', name: 'Subscriptions & entertainment' }, { id: 'fuel', icon: '🚗', name: 'Travel & transport' }];
+const ALL_CATS = [...EXPENSE_CATS, ...LEGACY_CATS];
 
 // ─── App State ─────────────────────────────────────────────────────────────────
 
 let db;                          // Supabase client
 let authUser = null;
-let currentType = 'expense';  // 'expense' | 'income'
+let currentType = 'expense';
 let selectedCat = null;       // selected category id
 let selectedPay = 'UPI';      // 'UPI' | 'Cash' | 'Credit Card'
 let currentFilter = 'week';     // 'week' | 'month' | 'pick'
@@ -198,7 +187,7 @@ function setType(type) {
 }
 
 function renderCatGrid() {
-    const cats = currentType === 'expense' ? EXPENSE_CATS : INCOME_CATS;
+    const cats = EXPENSE_CATS;
     const grid = document.getElementById('category-grid');
     grid.innerHTML = cats.map(c => `
         <div class="cat-item ${selectedCat === c.id ? 'selected' : ''}"
@@ -231,10 +220,11 @@ async function saveTransaction() {
 
     const record = {
         owner_id: authUser.id,
-        type: currentType,
+        type: 'expense',
         amount: amount,
         category: selectedCat,
-        payment_mode: currentType === 'expense' ? selectedPay : null,
+        payment_mode: selectedPay === 'Credit Card' ? 'CC' : selectedPay,
+        expense_class: document.getElementById('expense-class')?.value || 'regular',
         notes: notes || null,
         date: date,
     };
@@ -441,12 +431,8 @@ async function loadSummary() {
     if (error) return;
 
     const expenses = (data || []).filter(t => t.type === 'expense');
-    const incomes = (data || []).filter(t => t.type === 'income');
 
     const totalExp = expenses.reduce((s, t) => s + parseFloat(t.amount), 0);
-    const totalInc = incomes.reduce((s, t) => s + parseFloat(t.amount), 0);
-
-    document.getElementById('total-income').textContent = inr(totalInc);
     document.getElementById('total-spent').textContent = inr(totalExp);
 
     renderBudgetBar(totalExp);
@@ -476,7 +462,9 @@ function renderCategoryBreakdown(expenses, totalExp) {
 
     const catMap = {};
     expenses.forEach(t => {
-        catMap[t.category] = (catMap[t.category] || 0) + parseFloat(t.amount);
+        const cat = [...EXPENSE_CATS, ...LEGACY_CATS].find(c => c.id === t.category || c.legacy?.includes(t.category));
+        const id = cat?.id || t.category;
+        catMap[id] = (catMap[id] || 0) + parseFloat(t.amount);
     });
 
     const sorted = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
@@ -531,7 +519,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
     const el = document.getElementById('payment-breakdown');
 
     // Separate CC and non-CC expenses from the calendar month
-    const nonCC = expenses.filter(t => t.payment_mode !== 'Credit Card');
+    const nonCC = expenses.filter(t => !['Credit Card', 'CC'].includes(t.payment_mode));
     const payMap = {};
     nonCC.forEach(t => {
         if (t.payment_mode) {
@@ -565,7 +553,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
             db.from('transactions')
                 .select('amount, date')
                 .eq('type', 'expense')
-                .eq('payment_mode', 'Credit Card')
+                .in('payment_mode', ['Credit Card', 'CC'])
                 .lte('date', inProgressCycle.endStr),
             db.from('cc_bills')
                 .select('cycle_key')
@@ -624,7 +612,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
             .from('transactions')
             .select('amount')
             .eq('type', 'expense')
-            .eq('payment_mode', 'Credit Card')
+            .in('payment_mode', ['Credit Card', 'CC'])
             .gte('date', cycle.startStr)
             .lte('date', cycle.endStr);
 

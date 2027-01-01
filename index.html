@@ -35,11 +35,7 @@
             <button class="icon-btn" onclick="openBudgetSettings()" title="Set Budget">⚙️</button>
         </div>
 
-        <!-- Expense / Income Toggle -->
-        <div class="type-toggle">
-            <button class="toggle-btn active" id="btn-expense" onclick="setType('expense')">💸 Expense</button>
-            <button class="toggle-btn"        id="btn-income"  onclick="setType('income')"> 💰 Income</button>
-        </div>
+        <p class="section-label">Expense</p>
 
         <!-- Amount -->
         <div class="amount-wrap">
@@ -62,10 +58,15 @@
             <p class="section-label">Payment Mode</p>
             <div class="pill-group">
                 <button class="pill active" data-pay="UPI"         onclick="setPayment(this)">📱 UPI</button>
-                <button class="pill"        data-pay="Cash"        onclick="setPayment(this)">💵 Cash</button>
-                <button class="pill"        data-pay="Credit Card" onclick="setPayment(this)">💳 Credit Card</button>
+                <button class="pill"        data-pay="CC" onclick="setPayment(this)">💳 CC</button>
             </div>
         </div>
+
+        <label class="field-label">Expense type</label>
+        <select id="expense-class" class="modal-input">
+            <option value="regular" selected>Regular</option>
+            <option value="exceptional">Exceptional</option>
+        </select>
 
         <!-- Notes -->
         <input type="text" id="notes-input" class="notes-field" placeholder="Notes (optional)" maxlength="120">
@@ -116,12 +117,7 @@
             <button onclick="shiftMonth(1)">▶</button>
         </div>
 
-        <!-- Income / Expense Cards -->
         <div class="summary-cards">
-            <div class="s-card income-card">
-                <p class="s-card-label">Total Income</p>
-                <p class="s-card-value" id="total-income">₹0</p>
-            </div>
             <div class="s-card expense-card">
                 <p class="s-card-label">Total Spent</p>
                 <p class="s-card-value" id="total-spent">₹0</p>

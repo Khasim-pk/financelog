@@ -91,3 +91,26 @@ ALTER TABLE cc_bills ENABLE ROW LEVEL SECURITY;
 -- 12. Allow all operations on cc_bills (personal app)
 CREATE POLICY "Allow all on cc_bills"
   ON cc_bills FOR ALL USING (true) WITH CHECK (true);
+
+-- 13. Expense classification and historical monthly budgets.
+-- Existing rows remain intact; their classification defaults to regular.
+ALTER TABLE transactions
+  ADD COLUMN IF NOT EXISTS expense_class TEXT NOT NULL DEFAULT 'regular'
+  CHECK (expense_class IN ('regular', 'exceptional'));
+
+CREATE TABLE IF NOT EXISTS monthly_budgets (
+  month_key TEXT PRIMARY KEY,
+  monthly_budget NUMERIC(10,2) NOT NULL DEFAULT 100000,
+  weekly_budget NUMERIC(10,2) NOT NULL DEFAULT 0,
+  alert_percent INTEGER NOT NULL DEFAULT 90,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE monthly_budgets ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Allow all on monthly_budgets"
+  ON monthly_budgets FOR ALL USING (true) WITH CHECK (true);
+
+-- New CC entries use the short CC value; preserve compatibility with old rows.
+ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_payment_mode_check;
+ALTER TABLE transactions ADD CONSTRAINT transactions_payment_mode_check
+  CHECK (payment_mode IN ('UPI', 'CC', 'Credit Card', 'Cash'));
