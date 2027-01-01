@@ -114,6 +114,17 @@ ALTER TABLE cc_bills
   ADD COLUMN IF NOT EXISTS statement_amount NUMERIC(10,2),
   ADD COLUMN IF NOT EXISTS due_date DATE,
   ADD COLUMN IF NOT EXISTS actual_amount NUMERIC(10,2);
+ALTER TABLE cc_bills ADD COLUMN IF NOT EXISTS is_paid BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS cc_settings (
+  id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  statement_day INTEGER NOT NULL DEFAULT 15 CHECK (statement_day BETWEEN 1 AND 28),
+  payment_day INTEGER NOT NULL DEFAULT 4 CHECK (payment_day BETWEEN 1 AND 28),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+INSERT INTO cc_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+ALTER TABLE cc_settings ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Allow all on cc_settings" ON cc_settings FOR ALL USING (true) WITH CHECK (true);
 
 -- New CC entries use the short CC value; preserve compatibility with old rows.
 ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_payment_mode_check;

@@ -461,6 +461,13 @@ html, body {
 .heatmap { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; margin:8px 0 16px; }
 .heat-cell { border:0; border-radius:6px; aspect-ratio:1; color:var(--text); background:rgba(39,174,96,calc(.10 + var(--heat)*.72)); font-size:11px; cursor:pointer; }
 .class-btn { border:1px solid var(--border); background:var(--card); color:var(--hint); border-radius:7px; padding:5px 7px; font-size:10px; }
+.expense-tag { width:24px; height:24px; padding:0; flex:0 0 24px; border:0; border-radius:50%; font-size:11px; font-weight:800; cursor:pointer; }
+.expense-tag.regular { color:var(--hint); background:var(--card); }
+.expense-tag.exceptional { color:#fff; background:#d97706; }
+.dashboard-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:8px 0 18px; }
+.dashboard-card { min-width:0; display:grid; gap:5px; padding:11px; border-radius:10px; background:var(--card); border:1px solid var(--border); }
+.dashboard-card span { color:var(--hint); font-size:11px; }
+.dashboard-card b { font-size:14px; overflow-wrap:anywhere; }
 .s-card-label { font-size: 12px; color: var(--hint); margin-bottom: 6px; }
 .s-card-value { font-size: 18px; font-weight: 700; }
 .income-card  .s-card-value { color: var(--green); }

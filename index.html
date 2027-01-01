@@ -117,6 +117,9 @@
             <button onclick="shiftMonth(1)">▶</button>
         </div>
 
+        <p class="section-label">At a glance</p>
+        <div id="dashboard-cards" class="dashboard-grid"><p class="loading-state">Loading overview…</p></div>
+
         <div class="summary-cards">
             <div class="s-card expense-card">
                 <p class="s-card-label">Total Spent</p>
@@ -161,6 +164,7 @@
         <!-- Payment Mode Breakdown -->
         <p class="section-label" style="margin-top:16px">By Payment Mode</p>
         <div id="payment-breakdown" style="margin-bottom:24px"></div>
+        <button class="class-btn" onclick="openCCSettings()">Credit card cycle settings</button>
 
     </div><!-- /summary-view -->
 
@@ -263,6 +267,17 @@
             <button class="modal-save"   onclick="saveBudget()">Save</button>
         </div>
     </div>
+</div>
+
+<div class="modal-backdrop" id="cc-settings-modal" style="display:none">
+  <div class="modal">
+    <h3>Credit card cycle</h3>
+    <label class="field-label">Statement day of month</label>
+    <input id="cc-statement-day" class="modal-input" type="number" min="1" max="28">
+    <label class="field-label">Payment day in following month</label>
+    <input id="cc-payment-day" class="modal-input" type="number" min="1" max="28">
+    <div class="modal-actions"><button class="modal-cancel" onclick="document.getElementById('cc-settings-modal').style.display='none'">Cancel</button><button class="modal-save" onclick="saveCCSettings()">Save</button></div>
+  </div>
 </div>
 
 

@@ -33,6 +33,8 @@ let alertPercent = 90;
 let budgetMonthKey = '';
 let summaryExpenses = [];
 let analysisFilter = 'all';
+let ccStatementDay = 15;
+let ccPaymentDay = 4;
 let selectedEMIIcon = '🏠';      // currently selected icon in Add EMI form
 
 // ─── Initialise ────────────────────────────────────────────────────────────────
@@ -82,9 +84,33 @@ async function startApp(user) {
 
     // Load saved budget from DB
     await loadBudget();
+    await loadCCSettings();
 
     // Run EMI auto-deduction on startup
     runEMIAutoDeduct();
+}
+
+async function loadCCSettings() {
+    const { data } = await db.from('cc_settings').select('statement_day, payment_day').eq('id', 1).maybeSingle();
+    if (data) { ccStatementDay = Number(data.statement_day) || 15; ccPaymentDay = Number(data.payment_day) || 4; }
+}
+
+function openCCSettings() {
+    document.getElementById('cc-statement-day').value = ccStatementDay;
+    document.getElementById('cc-payment-day').value = ccPaymentDay;
+    document.getElementById('cc-settings-modal').style.display = 'flex';
+}
+
+async function saveCCSettings() {
+    const statement = Number(document.getElementById('cc-statement-day').value);
+    const payment = Number(document.getElementById('cc-payment-day').value);
+    if (![statement,payment].every(n=>Number.isInteger(n)&&n>=1&&n<=28)) { toast('Enter days from 1 to 28'); return; }
+    const { error } = await db.from('cc_settings').upsert({ id:1, statement_day:statement, payment_day:payment });
+    if (error) { toast('❌ Save failed. Run the CC settings SQL migration first.'); return; }
+    ccStatementDay=statement; ccPaymentDay=payment;
+    document.getElementById('cc-settings-modal').style.display='none';
+    toast('Credit card dates saved');
+    loadSummary();
 }
 
 async function signIn(event) {
@@ -383,7 +409,8 @@ async function loadHistory() {
     list.innerHTML = data.map(t => {
         const cat = ALL_CATS.find(c => c.id === t.category);
         const isExp = t.type === 'expense';
-        const meta = [t.payment_mode, t.notes, t.type === 'expense' ? (t.expense_class || 'regular') : null].filter(Boolean).join(' · ');
+        const meta = [t.payment_mode, t.notes].filter(Boolean).join(' · ');
+        const isExceptional = t.expense_class === 'exceptional';
         return `
         <div class="txn-item" id="txn-${t.id}">
             <div class="txn-emoji">${cat?.icon ?? '💰'}</div>
@@ -398,7 +425,7 @@ async function loadHistory() {
                 <div class="txn-date">${fmtDate(t.date)}</div>
             </div>
             <button class="del-btn" onclick="deleteTxn('${t.id}')">🗑️</button>
-            ${t.type === 'expense' ? `<button class="class-btn" onclick="toggleExpenseClass('${t.id}','${t.expense_class === 'exceptional' ? 'regular' : 'exceptional'}')">Mark ${t.expense_class === 'exceptional' ? 'regular' : 'exceptional'}</button>` : ''}
+            ${t.type === 'expense' ? `<button class="expense-tag ${isExceptional ? 'exceptional' : 'regular'}" aria-label="${isExceptional ? 'Exceptional' : 'Regular'} expense; tap to change" title="${isExceptional ? 'Exceptional' : 'Regular'} — tap to change" onclick="toggleExpenseClass('${t.id}','${isExceptional ? 'regular' : 'exceptional'}')">${isExceptional ? 'E' : 'R'}</button>` : ''}
         </div>`;
     }).join('');
 }
@@ -466,6 +493,39 @@ async function loadSummary() {
     await renderMonthComparison(y, summaryMonth.getMonth());
     renderCategoryBreakdown(expenses, totalExp);
     renderPaymentBreakdown(expenses, y, summaryMonth.getMonth());
+    renderDashboard(expenses);
+}
+
+async function renderDashboard(expenses) {
+    const el = document.getElementById('dashboard-cards');
+    const currentMonth = todayStr().slice(0,7);
+    const now = new Date();
+    const weekNo = Math.floor((now.getDate()-1)/7);
+    const weekStart = `${currentMonth}-${String(weekNo*7+1).padStart(2,'0')}`;
+    const weekEnd = `${currentMonth}-${String(Math.min(new Date(now.getFullYear(),now.getMonth()+1,0).getDate(),weekNo*7+7)).padStart(2,'0')}`;
+    const [{data: monthRows=[]}, {data: budgetRow}, {data: weekRows=[]}, {data: loans=[]}, {data: ccRows=[]}] = await Promise.all([
+        db.from('transactions').select('amount,expense_class').eq('type','expense').gte('date',`${currentMonth}-01`).lte('date',todayStr()),
+        db.from('monthly_budgets').select('monthly_budget,weekly_budget').eq('month_key',currentMonth).maybeSingle(),
+        db.from('transactions').select('amount,expense_class').eq('type','expense').gte('date',weekStart).lte('date',weekEnd),
+        db.from('emi_tracker').select('emi_amount,remaining_tenure,is_active'),
+        db.from('transactions').select('amount,date').eq('type','expense').in('payment_mode',['CC','Credit Card']).gte('date',getCCCycleForDate(todayStr()).startStr).lte('date',getCCCycleForDate(todayStr()).endStr),
+    ]);
+    const regular = monthRows.filter(t => (t.expense_class || 'regular') === 'regular').reduce((s,t)=>s+Number(t.amount),0);
+    const exceptional = monthRows.filter(t => t.expense_class === 'exceptional').reduce((s,t)=>s+Number(t.amount),0);
+    const currentMonthlyLimit = Number(budgetRow?.monthly_budget) || 100000;
+    const currentWeeklyLimit = Number(budgetRow?.weekly_budget) || 0;
+    const weekSpent = weekRows.filter(t=>(t.expense_class || 'regular')==='regular').reduce((s,t)=>s+Number(t.amount),0);
+    const emi = loans.filter(l=>l.is_active && Number(l.remaining_tenure)>0).reduce((s,l)=>s+Number(l.emi_amount),0);
+    const unbilled = ccRows.reduce((s,t)=>s+Number(t.amount),0);
+    const cycle = getCCCycleForDate(todayStr());
+    const remaining = Math.max(0,currentMonthlyLimit-regular);
+    el.innerHTML = [
+      ['Monthly budget left',inr(remaining)], ['Regular expenses',inr(regular)], ['Exceptional expenses',inr(exceptional)],
+      ['Monthly utilisation',`${currentMonthlyLimit ? Math.round(regular/currentMonthlyLimit*100) : 0}%`],
+      ['Current week',`${inr(weekSpent)}${currentWeeklyLimit ? ` / ${inr(currentWeeklyLimit)}` : ''}`],
+      ['Weekly budget left',currentWeeklyLimit ? inr(Math.max(0,currentWeeklyLimit-weekSpent)) : 'No weekly limit'],
+      ['CC unbilled',inr(unbilled)], ['CC payment due',fmtDate(ccDueDate(cycle.key))], ['Monthly EMI commitments',inr(emi)],
+    ].map(([label,value])=>`<div class="dashboard-card"><span>${label}</span><b>${value}</b></div>`).join('');
 }
 
 function setAnalysisFilter(filter, button) {
@@ -593,8 +653,8 @@ function renderCategoryBreakdown(expenses, totalExp) {
 
 /** Build 16th-to-15th billing cycle metadata ending in (endYear, endMonthIdx) */
 function getCCCycle(endYear, endMonthIdx) {
-    const start = new Date(endYear, endMonthIdx - 1, 16);
-    const end = new Date(endYear, endMonthIdx, 15);
+    const end = new Date(endYear, endMonthIdx, Math.min(ccStatementDay, new Date(endYear,endMonthIdx+1,0).getDate()));
+    const start = new Date(endYear, endMonthIdx - 1, Math.min(ccStatementDay, new Date(endYear,endMonthIdx,0).getDate()) + 1);
     const key = `${end.getFullYear()}-${String(end.getMonth() + 1).padStart(2, '0')}`;
     return {
         key,
@@ -607,7 +667,7 @@ function getCCCycle(endYear, endMonthIdx) {
 /** Map a YYYY-MM-DD transaction date to its 16th-to-15th billing cycle */
 function getCCCycleForDate(dateStr) {
     const [y, m, d] = dateStr.split('-').map(Number);
-    return d >= 16 ? getCCCycle(y, m) : getCCCycle(y, m - 1);
+    return d > ccStatementDay ? getCCCycle(y, m) : getCCCycle(y, m - 1);
 }
 
 async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
@@ -642,7 +702,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
 
     if (isCurrentMonth) {
         // On current month: show all un-cleared closed bills + the in-progress cycle
-        const inProgressCycle = getCCCycle(todayY, todayD >= 16 ? todayM + 1 : todayM);
+        const inProgressCycle = getCCCycle(todayY, todayD > ccStatementDay ? todayM + 1 : todayM);
 
         const [txRes, clearedRes] = await Promise.all([
             db.from('transactions')
@@ -651,7 +711,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
                 .in('payment_mode', ['Credit Card', 'CC'])
                 .lte('date', inProgressCycle.endStr),
             db.from('cc_bills')
-                .select('cycle_key, is_cleared, statement_amount, due_date')
+                .select('cycle_key, is_cleared, is_paid, statement_amount, due_date')
                 .eq('is_cleared', true),
         ]);
 
@@ -682,7 +742,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
 
         closedBills.forEach(({ cycle, total }) => {
             ccRows.push(`
-            <div class="cc-bill-row" id="cc-bill-${cycle.key}">
+        <div class="cc-bill-row" id="cc-bill-${cycle.key}">
                 <span class="cc-bill-label">Bill: ${cycle.label}</span>
                 <div class="cc-bill-right">
                     <span class="cc-bill-amount">${inr(total)}</span>
@@ -693,14 +753,14 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
 
         (clearedRes.data || []).forEach(bill => {
             if (!bill.due_date) return;
-            ccRows.push(`<div class="cc-bill-row"><span class="cc-bill-label">Paid statement · due ${fmtDate(bill.due_date)}</span><span class="cc-bill-amount">${inr(bill.statement_amount || 0)}</span></div>`);
+            ccRows.push(`<div class="cc-bill-row"><span class="cc-bill-label">Statement ${bill.is_paid ? 'paid' : 'unpaid'} · due ${fmtDate(bill.due_date)}</span><span class="cc-bill-amount">${inr(bill.statement_amount || 0)}</span>${bill.is_paid ? '' : `<button class="cc-clear-btn" onclick="markCCBillPaid('${bill.cycle_key}')">Mark paid</button>`}</div>`);
         });
 
         const inProgressTotal = cycleMap[inProgressCycle.key]?.total || 0;
         if (inProgressTotal > 0) {
             ccRows.push(`
             <div class="cc-bill-row next">
-                <span class="cc-bill-label">Current: ${inProgressCycle.label}</span>
+                <span class="cc-bill-label">Unbilled ${inProgressCycle.label} · due ${fmtDate(ccDueDate(inProgressCycle.key))}</span>
                 <div class="cc-bill-right">
                     <span class="cc-bill-amount">${inr(inProgressTotal)}</span>
                 </div>
@@ -763,6 +823,7 @@ async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
         cycle_start: startStr,
         cycle_end: endStr,
         is_cleared: true,
+        is_paid: false,
         statement_amount: Number(actual),
         due_date: ccDueDate(cycleKey),
         cleared_at: new Date().toISOString(),
@@ -782,13 +843,13 @@ async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
 
 function ccDueDate(cycleKey) {
     const [year, month] = cycleKey.split('-').map(Number);
-    const d = new Date(year, month - 1, 4);
+    const d = new Date(year, month - 1, Math.min(ccPaymentDay, new Date(year,month,0).getDate()));
     d.setMonth(d.getMonth() + 1);
     return localDateStr(d);
 }
 
 async function markCCBillPaid(cycleKey) {
-    const { error } = await db.from('cc_bills').update({ is_cleared: true, cleared_at: new Date().toISOString() }).eq('cycle_key', cycleKey);
+    const { error } = await db.from('cc_bills').update({ is_paid: true, cleared_at: new Date().toISOString() }).eq('cycle_key', cycleKey);
     if (error) { toast('❌ Could not mark bill paid'); return; }
     toast('✅ Bill marked paid');
     loadSummary();
