@@ -452,6 +452,15 @@ html, body {
 }
 .income-card  { border-color: rgba(39,174,96,0.35); }
 .expense-card { border-color: rgba(231,76,60,0.35); }
+.analysis-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin:10px 0 18px; }
+.analysis-card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px; display:grid; gap:5px; }
+.analysis-card span { color:var(--hint); font-size:12px; }
+.analysis-card b { font-size:14px; }
+.analysis-row { display:flex; justify-content:space-between; gap:8px; padding:8px 2px; color:var(--hint); font-size:13px; }
+.analysis-row b { color:var(--text); }
+.heatmap { display:grid; grid-template-columns:repeat(7,1fr); gap:5px; margin:8px 0 16px; }
+.heat-cell { border:0; border-radius:6px; aspect-ratio:1; color:var(--text); background:rgba(39,174,96,calc(.10 + var(--heat)*.72)); font-size:11px; cursor:pointer; }
+.class-btn { border:1px solid var(--border); background:var(--card); color:var(--hint); border-radius:7px; padding:5px 7px; font-size:10px; }
 .s-card-label { font-size: 12px; color: var(--hint); margin-bottom: 6px; }
 .s-card-value { font-size: 18px; font-weight: 700; }
 .income-card  .s-card-value { color: var(--green); }

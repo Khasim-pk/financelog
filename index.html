@@ -123,6 +123,10 @@
                 <p class="s-card-value" id="total-spent">₹0</p>
             </div>
         </div>
+        <div class="summary-cards">
+            <div class="s-card"><p class="s-card-label">Regular</p><p class="s-card-value" id="regular-total">₹0</p></div>
+            <div class="s-card"><p class="s-card-label">Exceptional</p><p class="s-card-value" id="exceptional-total">₹0</p></div>
+        </div>
 
         <!-- Budget Bar -->
         <div class="budget-box" id="budget-box">
@@ -136,11 +140,23 @@
             <p class="budget-alert" id="budget-alert" style="display:none">
                 ⚠️ You've used 90%+ of your monthly budget!
             </p>
+            <p class="limit-remaining" id="daily-allowance"></p>
         </div>
 
         <!-- Category Breakdown -->
         <p class="section-label" style="margin-top:20px">Spending by Category</p>
         <div id="category-breakdown"></div>
+
+        <p class="section-label" style="margin-top:20px">Spending patterns</p>
+        <div class="filter-tabs analysis-filters">
+            <button class="filter-tab active" data-analysis-filter="all" onclick="setAnalysisFilter('all',this)">All</button>
+            <button class="filter-tab" data-analysis-filter="regular" onclick="setAnalysisFilter('regular',this)">Regular</button>
+            <button class="filter-tab" data-analysis-filter="exceptional" onclick="setAnalysisFilter('exceptional',this)">Exceptional</button>
+            <button class="filter-tab" data-analysis-filter="fixed" onclick="setAnalysisFilter('fixed',this)">Fixed</button>
+        </div>
+        <div id="analysis-content"></div>
+        <p class="section-label">Month comparison</p>
+        <div id="month-comparison"></div>
 
         <!-- Payment Mode Breakdown -->
         <p class="section-label" style="margin-top:16px">By Payment Mode</p>
@@ -229,16 +245,19 @@
 <div class="modal-backdrop" id="budget-modal" style="display:none">
     <div class="modal">
         <h3>Spending Limits</h3>
-        <label class="field-label" style="margin-top:0">Monthly Limit</label>
+        <label class="field-label" style="margin-top:0">Monthly Limit for this month</label>
         <div class="amount-wrap" style="margin-bottom:4px">
             <span class="rupee">₹</span>
-            <input type="number" id="budget-input" placeholder="e.g. 50000" min="1" inputmode="decimal">
+            <input type="number" id="budget-input" placeholder="100000" min="1" inputmode="decimal">
         </div>
         <label class="field-label">Weekly Limit</label>
         <div class="amount-wrap" style="margin-bottom:0">
             <span class="rupee">₹</span>
             <input type="number" id="weekly-budget-input" placeholder="e.g. 12000" min="1" inputmode="decimal">
         </div>
+        <label class="field-label">Alert at (% used)</label>
+        <input type="number" id="alert-percent-input" class="modal-input" min="1" max="100" value="90">
+        <p class="limit-remaining">Editing budget for <span id="budget-month-label"></span></p>
         <div class="modal-actions">
             <button class="modal-cancel" onclick="closeBudgetSettings()">Cancel</button>
             <button class="modal-save"   onclick="saveBudget()">Save</button>

@@ -110,6 +110,11 @@ ALTER TABLE monthly_budgets ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Allow all on monthly_budgets"
   ON monthly_budgets FOR ALL USING (true) WITH CHECK (true);
 
+ALTER TABLE cc_bills
+  ADD COLUMN IF NOT EXISTS statement_amount NUMERIC(10,2),
+  ADD COLUMN IF NOT EXISTS due_date DATE,
+  ADD COLUMN IF NOT EXISTS actual_amount NUMERIC(10,2);
+
 -- New CC entries use the short CC value; preserve compatibility with old rows.
 ALTER TABLE transactions DROP CONSTRAINT IF EXISTS transactions_payment_mode_check;
 ALTER TABLE transactions ADD CONSTRAINT transactions_payment_mode_check

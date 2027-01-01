@@ -27,8 +27,12 @@ let selectedCat = null;       // selected category id
 let selectedPay = 'UPI';      // 'UPI' | 'Cash' | 'Credit Card'
 let currentFilter = 'week';     // 'week' | 'month' | 'pick'
 let summaryMonth = new Date(); // month shown in Summary
-let monthlyBudget = 0;          // stored monthly budget amount
+let monthlyBudget = 100000;     // current calendar-month budget
 let weeklyBudget = 0;          // stored weekly budget amount
+let alertPercent = 90;
+let budgetMonthKey = '';
+let summaryExpenses = [];
+let analysisFilter = 'all';
 let selectedEMIIcon = '🏠';      // currently selected icon in Add EMI form
 
 // ─── Initialise ────────────────────────────────────────────────────────────────
@@ -63,7 +67,7 @@ function showAuth() {
     document.querySelector('.bottom-nav').style.display = 'none';
 }
 
-function startApp(user) {
+async function startApp(user) {
     if (authUser?.id === user.id) return;
     authUser = user;
     document.getElementById('auth-screen').style.display = 'none';
@@ -77,7 +81,7 @@ function startApp(user) {
     renderCatGrid();
 
     // Load saved budget from DB
-    loadBudget();
+    await loadBudget();
 
     // Run EMI auto-deduction on startup
     runEMIAutoDeduct();
@@ -256,21 +260,25 @@ async function saveTransaction() {
 // ─── Budget / Limits Settings ──────────────────────────────────────────────────
 
 async function loadBudget() {
-    const { data } = await db
-        .from('budget_settings')
-        .select('monthly_budget, weekly_budget')
-        .eq('id', 1)
-        .single();
+    return loadBudgetForMonth(todayStr().slice(0, 7));
+}
 
-    if (data) {
-        monthlyBudget = parseFloat(data.monthly_budget) || 0;
-        weeklyBudget = parseFloat(data.weekly_budget) || 0;
-    }
+async function loadBudgetForMonth(key) {
+    budgetMonthKey = key;
+    const { data, error } = await db.from('monthly_budgets').select('monthly_budget, weekly_budget, alert_percent').eq('month_key', key).maybeSingle();
+    if (error) { console.error('Budget load failed', error); return; }
+    if (data) { monthlyBudget = Number(data.monthly_budget) || 100000; weeklyBudget = Number(data.weekly_budget) || 0; alertPercent = Number(data.alert_percent) || 90; return; }
+    const { data: legacy } = await db.from('budget_settings').select('monthly_budget, weekly_budget').eq('id', 1).maybeSingle();
+    monthlyBudget = Number(legacy?.monthly_budget) || 100000;
+    weeklyBudget = Number(legacy?.weekly_budget) || 0;
+    alertPercent = 90;
 }
 
 function openBudgetSettings() {
     document.getElementById('budget-input').value = monthlyBudget > 0 ? monthlyBudget : '';
     document.getElementById('weekly-budget-input').value = weeklyBudget > 0 ? weeklyBudget : '';
+    document.getElementById('alert-percent-input').value = alertPercent;
+    document.getElementById('budget-month-label').textContent = monthLabel(new Date(`${budgetMonthKey || todayStr().slice(0,7)}-01T00:00:00`));
     document.getElementById('budget-modal').style.display = 'flex';
 }
 
@@ -281,15 +289,17 @@ function closeBudgetSettings() {
 async function saveBudget() {
     const monthly = parseFloat(document.getElementById('budget-input').value);
     const weekly = parseFloat(document.getElementById('weekly-budget-input').value);
+    const alert = Number(document.getElementById('alert-percent-input').value);
 
     if (!monthly || monthly <= 0) { toast('⚠️ Enter a valid monthly limit'); return; }
-    if (!weekly || weekly <= 0) { toast('⚠️ Enter a valid weekly limit'); return; }
+    if (weekly < 0 || !Number.isFinite(weekly)) { toast('⚠️ Enter a valid weekly limit'); return; }
+    if (alert < 1 || alert > 100) { toast('⚠️ Alert percent must be 1–100'); return; }
 
-    const { error } = await db.from('budget_settings').upsert({
-        id: 1,
-        owner_id: authUser.id,
+    const { error } = await db.from('monthly_budgets').upsert({
+        month_key: budgetMonthKey || todayStr().slice(0, 7),
         monthly_budget: monthly,
         weekly_budget: weekly,
+        alert_percent: alert,
         updated_at: new Date().toISOString(),
     });
 
@@ -297,6 +307,7 @@ async function saveBudget() {
 
     monthlyBudget = monthly;
     weeklyBudget = weekly;
+    alertPercent = alert;
     closeBudgetSettings();
     toast('✅ Limits updated!');
 
@@ -372,7 +383,7 @@ async function loadHistory() {
     list.innerHTML = data.map(t => {
         const cat = ALL_CATS.find(c => c.id === t.category);
         const isExp = t.type === 'expense';
-        const meta = [t.payment_mode, t.notes].filter(Boolean).join(' · ');
+        const meta = [t.payment_mode, t.notes, t.type === 'expense' ? (t.expense_class || 'regular') : null].filter(Boolean).join(' · ');
         return `
         <div class="txn-item" id="txn-${t.id}">
             <div class="txn-emoji">${cat?.icon ?? '💰'}</div>
@@ -387,8 +398,17 @@ async function loadHistory() {
                 <div class="txn-date">${fmtDate(t.date)}</div>
             </div>
             <button class="del-btn" onclick="deleteTxn('${t.id}')">🗑️</button>
+            ${t.type === 'expense' ? `<button class="class-btn" onclick="toggleExpenseClass('${t.id}','${t.expense_class === 'exceptional' ? 'regular' : 'exceptional'}')">Mark ${t.expense_class === 'exceptional' ? 'regular' : 'exceptional'}</button>` : ''}
         </div>`;
     }).join('');
+}
+
+async function toggleExpenseClass(id, next) {
+    const { error } = await db.from('transactions').update({ expense_class: next }).eq('id', id);
+    if (error) { toast('❌ Could not update classification'); return; }
+    toast(`Marked ${next}`);
+    loadHistory();
+    if (document.getElementById('summary-view').classList.contains('active')) loadSummary();
 }
 
 async function deleteTxn(id) {
@@ -421,6 +441,7 @@ async function loadSummary() {
     const last = new Date(y, summaryMonth.getMonth() + 1, 0).getDate();
     const from = `${y}-${m}-01`;
     const to = `${y}-${m}-${String(last).padStart(2, '0')}`;
+    await loadBudgetForMonth(`${y}-${m}`);
 
     const { data, error } = await db
         .from('transactions')
@@ -431,13 +452,81 @@ async function loadSummary() {
     if (error) return;
 
     const expenses = (data || []).filter(t => t.type === 'expense');
+    summaryExpenses = expenses;
+    const regular = expenses.filter(t => (t.expense_class || 'regular') === 'regular');
+    const exceptional = expenses.filter(t => t.expense_class === 'exceptional');
 
     const totalExp = expenses.reduce((s, t) => s + parseFloat(t.amount), 0);
     document.getElementById('total-spent').textContent = inr(totalExp);
 
-    renderBudgetBar(totalExp);
+    renderBudgetBar(regular.reduce((s,t) => s + Number(t.amount), 0));
+    document.getElementById('exceptional-total').textContent = inr(exceptional.reduce((s,t) => s + Number(t.amount), 0));
+    document.getElementById('regular-total').textContent = inr(regular.reduce((s,t) => s + Number(t.amount), 0));
+    renderSpendingAnalysis(expenses, last, y, summaryMonth.getMonth());
+    await renderMonthComparison(y, summaryMonth.getMonth());
     renderCategoryBreakdown(expenses, totalExp);
     renderPaymentBreakdown(expenses, y, summaryMonth.getMonth());
+}
+
+function setAnalysisFilter(filter, button) {
+    analysisFilter = filter;
+    document.querySelectorAll('[data-analysis-filter]').forEach(b=>b.classList.toggle('active', b===button));
+    const filtered = summaryExpenses.filter(t => filter === 'all' || (filter === 'fixed' ? ['emi','bills'].includes(t.category) : (t.expense_class || 'regular') === filter));
+    const days = new Date(summaryMonth.getFullYear(), summaryMonth.getMonth()+1, 0).getDate();
+    renderSpendingAnalysis(filtered, days, summaryMonth.getFullYear(), summaryMonth.getMonth());
+}
+
+async function renderMonthComparison(year, month) {
+    const el = document.getElementById('month-comparison');
+    const prev = new Date(year, month-1, 1);
+    const from = localDateStr(prev), to = localDateStr(new Date(year,month,0));
+    const { data = [] } = await db.from('transactions').select('amount,type').eq('type','expense').gte('date',from).lte('date',to);
+    const prevTotal = data.reduce((s,t)=>s+Number(t.amount),0);
+    const currentTotal = summaryExpenses.reduce((s,t)=>s+Number(t.amount),0);
+    const delta = currentTotal-prevTotal;
+    el.innerHTML = `<div class="analysis-grid"><div class="analysis-card"><span>${monthLabel(prev)}</span><b>${inr(prevTotal)}</b></div><div class="analysis-card"><span>${monthLabel(new Date(year,month,1))}</span><b>${inr(currentTotal)}</b></div></div><div class="analysis-row"><span>Change vs previous month</span><b>${delta >= 0 ? '+' : '−'}${inr(Math.abs(delta))}${prevTotal ? ` (${Math.round(delta/prevTotal*100)}%)` : ''}</b></div>`;
+}
+
+function renderSpendingAnalysis(expenses, days, year, month) {
+    const totals = Array(days).fill(0);
+    expenses.forEach(t => { const d = Number(t.date.slice(-2)); totals[d - 1] += Number(t.amount); });
+    const sum = totals.reduce((a,b) => a+b, 0);
+    const active = totals.filter(v => v > 0);
+    const top = totals.map((amount, i) => ({ amount, day: i + 1 })).sort((a,b) => b.amount-a.amount)[0];
+    const week = Array(5).fill(0);
+    totals.forEach((v, i) => { week[Math.floor(i / 7)] += v; });
+    const regularWeek = Array(5).fill(0);
+    expenses.forEach(t => { if ((t.expense_class || 'regular') === 'regular') regularWeek[Math.floor((Number(t.date.slice(-2)) - 1) / 7)] += Number(t.amount); });
+    const weekdays = Array(7).fill(0), counts = Array(7).fill(0);
+    totals.forEach((v, i) => { const wd = new Date(year, month, i + 1).getDay(); weekdays[wd] += v; counts[wd]++; });
+    const mean = (vals) => vals.length ? vals.reduce((a,b)=>a+b,0)/vals.length : 0;
+    const weekdayMean = mean(totals.filter((_,i)=>![0,6].includes(new Date(year,month,i+1).getDay())));
+    const weekendMean = mean(totals.filter((_,i)=>[0,6].includes(new Date(year,month,i+1).getDay())));
+    const labels = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+    document.getElementById('analysis-content').innerHTML = `
+      <div class="analysis-grid">
+        <div class="analysis-card"><span>Average per calendar day</span><b>${inr(sum / Math.max(1, days))}</b></div>
+        <div class="analysis-card"><span>Zero-spend days</span><b>${totals.filter(v=>!v).length}</b></div>
+        <div class="analysis-card"><span>Highest spend date</span><b>${top?.amount ? `${top.day} ${monthLabel(new Date(year,month,1)).split(' ')[0]} · ${inr(top.amount)}` : '—'}</b></div>
+        <div class="analysis-card"><span>Weekday / weekend daily avg</span><b>${inr(weekdayMean)} / ${inr(weekendMean)}</b></div>
+      </div>
+      <p class="section-label">Calendar spending</p>
+      <div class="heatmap">${totals.map((v,i)=>`<button title="${i+1}: ${inr(v)}" onclick="showDayTransactions('${year}-${String(month+1).padStart(2,'0')}-${String(i+1).padStart(2,'0')}')" class="heat-cell ${v ? 'spent' : ''}" style="--heat:${Math.min(1,v/(Math.max(...totals,1)))}">${i+1}</button>`).join('')}</div>
+      <p class="section-label">Weekly expenditure</p>
+      ${week.map((v,i)=>{ const regular=regularWeek[i], pct=weeklyBudget ? Math.round(regular/weeklyBudget*100) : 0; return `<div class="weekly-analysis"><div class="analysis-row"><span>Week ${i+1} · days ${i*7+1}–${Math.min(days,i*7+7)}</span><b>${inr(v)}</b></div>${weeklyBudget ? `<div class="budget-track"><div class="budget-fill ${pct>=100?'danger':pct>=alertPercent?'warn':''}" style="width:${Math.min(100,pct)}%"></div></div><div class="analysis-row"><span>Regular budget: ${pct}% used</span><b>${inr(Math.max(0,weeklyBudget-regular))} left${regular>weeklyBudget?` · ${inr(regular-weeklyBudget)} over`:''}</b></div>` : '<div class="analysis-row"><span>Set a weekly limit to see utilisation.</span></div>'}</div>`}).join('')}
+      <div class="analysis-card"><span>Highest regular-spend week</span><b>Week ${regularWeek.indexOf(Math.max(...regularWeek))+1} · ${inr(Math.max(...regularWeek))}</b></div>
+      <p class="section-label">Week-to-week comparison</p>
+      ${week.map((v,i)=>`<div class="analysis-row"><span>Week ${i+1}</span><b>${inr(v)}${i?` · ${v-week[i-1]>=0?'+':''}${inr(v-week[i-1])} vs prior`:''}</b></div>`).join('')}
+      <p class="section-label">Average by day of week</p>
+      <div class="analysis-row">${labels.map((name,i)=>`${name}: ${inr(weekdays[i]/Math.max(1,counts[i]))}`).join(' · ')}</div>
+      <div id="selected-day-transactions"></div>`;
+}
+
+async function showDayTransactions(day) {
+    const { data = [], error } = await db.from('transactions').select('*').eq('type','expense').eq('date',day).order('created_at');
+    const el = document.getElementById('selected-day-transactions');
+    if (!el) return;
+    el.innerHTML = error ? '<p>Could not load that date.</p>' : `<p class="section-label">${fmtDate(day)} · ${inr(data.reduce((s,t)=>s+Number(t.amount),0))}</p>${data.map(t=>`<div class="analysis-row"><span>${t.notes || EXPENSE_CATS.find(c=>c.id===t.category)?.name || t.category}</span><b>${inr(t.amount)}</b></div>`).join('') || '<p class="empty-state">No expenses on this date.</p>'}`;
 }
 
 function renderBudgetBar(totalExp) {
@@ -454,7 +543,13 @@ function renderBudgetBar(totalExp) {
         `${inr(totalExp)} / ${inr(monthlyBudget)}`;
 
     const alert = document.getElementById('budget-alert');
-    alert.style.display = pct >= 90 ? 'block' : 'none';
+    alert.style.display = pct >= alertPercent ? 'block' : 'none';
+    alert.textContent = `⚠️ You've used ${alertPercent}%+ of your regular monthly budget.`;
+    const today = new Date();
+    const isThisMonth = summaryMonth.getFullYear() === today.getFullYear() && summaryMonth.getMonth() === today.getMonth();
+    const elapsed = isThisMonth ? today.getDate() : (summaryMonth < today ? new Date(summaryMonth.getFullYear(), summaryMonth.getMonth()+1, 0).getDate() : 0);
+    const remainingDays = Math.max(1, new Date(summaryMonth.getFullYear(), summaryMonth.getMonth()+1, 0).getDate() - elapsed);
+    document.getElementById('daily-allowance').textContent = `Remaining: ${inr(Math.max(0, monthlyBudget-totalExp))} · daily allowance ${inr(Math.max(0,monthlyBudget-totalExp)/remainingDays)}`;
 }
 
 function renderCategoryBreakdown(expenses, totalExp) {
@@ -527,7 +622,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
         }
     });
 
-    const icons = { 'UPI': '📱', 'Cash': '💵' };
+    const icons = { 'UPI': '📱' };
     const rows = Object.entries(payMap)
         .sort((a, b) => b[1] - a[1])
         .map(([mode, amt]) => `
@@ -556,7 +651,7 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
                 .in('payment_mode', ['Credit Card', 'CC'])
                 .lte('date', inProgressCycle.endStr),
             db.from('cc_bills')
-                .select('cycle_key')
+                .select('cycle_key, is_cleared, statement_amount, due_date')
                 .eq('is_cleared', true),
         ]);
 
@@ -564,7 +659,8 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
             console.warn('cc_bills lookup failed:', clearedRes.error.message);
         }
 
-        const clearedKeys = new Set((clearedRes.data || []).map(r => r.cycle_key));
+        const clearedRows = new Map((clearedRes.data || []).map(r => [r.cycle_key, r]));
+        const clearedKeys = new Set(clearedRows.keys());
         const cycleMap = {};
 
         (txRes.data || []).forEach(t => {
@@ -593,6 +689,11 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
                     <button class="cc-clear-btn" onclick="clearCCBill('${cycle.key}', '${cycle.startStr}', '${cycle.endStr}', '${cycle.label}', this)">Clear</button>
                 </div>
             </div>`);
+        });
+
+        (clearedRes.data || []).forEach(bill => {
+            if (!bill.due_date) return;
+            ccRows.push(`<div class="cc-bill-row"><span class="cc-bill-label">Paid statement · due ${fmtDate(bill.due_date)}</span><span class="cc-bill-amount">${inr(bill.statement_amount || 0)}</span></div>`);
         });
 
         const inProgressTotal = cycleMap[inProgressCycle.key]?.total || 0;
@@ -650,7 +751,8 @@ async function renderPaymentBreakdown(expenses, calYear, calMonthIdx) {
 }
 
 async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
-    if (!confirm(`Clear credit card bill (${label})?`)) return;
+    const actual = prompt(`Enter reconciled statement amount for ${label}:`);
+    if (actual === null || !Number.isFinite(Number(actual)) || Number(actual) < 0) return;
 
     btn.disabled = true;
     btn.textContent = 'Clearing…';
@@ -661,6 +763,8 @@ async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
         cycle_start: startStr,
         cycle_end: endStr,
         is_cleared: true,
+        statement_amount: Number(actual),
+        due_date: ccDueDate(cycleKey),
         cleared_at: new Date().toISOString(),
     }, { onConflict: 'cycle_key' });
 
@@ -674,6 +778,20 @@ async function clearCCBill(cycleKey, startStr, endStr, label, btn) {
 
     toast('✅ Bill cleared!');
     await loadSummary();
+}
+
+function ccDueDate(cycleKey) {
+    const [year, month] = cycleKey.split('-').map(Number);
+    const d = new Date(year, month - 1, 4);
+    d.setMonth(d.getMonth() + 1);
+    return localDateStr(d);
+}
+
+async function markCCBillPaid(cycleKey) {
+    const { error } = await db.from('cc_bills').update({ is_cleared: true, cleared_at: new Date().toISOString() }).eq('cycle_key', cycleKey);
+    if (error) { toast('❌ Could not mark bill paid'); return; }
+    toast('✅ Bill marked paid');
+    loadSummary();
 }
 
 // ─── Track View — Limits & EMI ─────────────────────────────────────────────────
@@ -692,28 +810,31 @@ async function renderLimits() {
     // ── Monthly spend (1st → today) ──
     const { data: monthData } = await db
         .from('transactions')
-        .select('amount')
+        .select('amount, expense_class')
         .eq('type', 'expense')
         .gte('date', `${y}-${m}-01`)
         .lte('date', todayStr());
 
-    const monthSpent = (monthData || []).reduce((s, t) => s + parseFloat(t.amount), 0);
+    const monthSpent = (monthData || []).filter(t => (t.expense_class || 'regular') === 'regular').reduce((s, t) => s + parseFloat(t.amount), 0);
 
     // ── Weekly spend (Mon → today) ──
     const day = now.getDay();
     const diff = day === 0 ? -6 : 1 - day;
     const mon = new Date(now);
     mon.setDate(now.getDate() + diff);
-    const monStr = mon.toISOString().split('T')[0];
+    const weekNo = Math.floor((now.getDate() - 1) / 7);
+    const weekStart = new Date(now.getFullYear(), now.getMonth(), weekNo * 7 + 1);
+    const weekEnd = new Date(now.getFullYear(), now.getMonth(), Math.min(weekNo * 7 + 7, last));
+    const monStr = localDateStr(weekStart);
 
     const { data: weekData } = await db
         .from('transactions')
-        .select('amount')
+        .select('amount, expense_class')
         .eq('type', 'expense')
         .gte('date', monStr)
         .lte('date', todayStr());
 
-    const weekSpent = (weekData || []).reduce((s, t) => s + parseFloat(t.amount), 0);
+    const weekSpent = (weekData || []).filter(t => (t.expense_class || 'regular') === 'regular').reduce((s, t) => s + parseFloat(t.amount), 0);
 
     // ── Render Monthly ──
     renderLimitBar({
@@ -726,7 +847,7 @@ async function renderLimits() {
     });
 
     // ── Render Weekly ──
-    const weekLabel = `${shortDateLabel(mon)} – ${shortDateLabel(now)}`;
+    const weekLabel = `${shortDateLabel(weekStart)} – ${shortDateLabel(weekEnd)}`;
     document.getElementById('weekly-limit-label').textContent = `This Week  (${weekLabel})`;
 
     renderLimitBar({
@@ -788,7 +909,8 @@ async function loadEMIList() {
         return;
     }
 
-    el.innerHTML = data.map(loan => renderEMICard(loan)).join('');
+    const active = data.filter(loan => loan.is_active && Number(loan.remaining_tenure) > 0);
+    el.innerHTML = `<div class="analysis-card"><span>Total monthly EMI commitments</span><b>${inr(active.reduce((s,l)=>s+Number(l.emi_amount),0))}</b></div>` + data.map(loan => renderEMICard(loan)).join('');
 }
 
 function renderEMICard(loan) {
@@ -799,6 +921,8 @@ function renderEMICard(loan) {
     const totalTenure = loan.total_tenure;
     const monthsPaid = totalTenure - monthsLeft;
     const isComplete = monthsLeft <= 0 || !loan.is_active;
+    const finish = new Date();
+    finish.setMonth(finish.getMonth() + Number(monthsLeft || 0));
 
     const tenureBar = `
         <div class="mini-track" style="margin-top:5px">
@@ -811,11 +935,11 @@ function renderEMICard(loan) {
             <div class="emi-icon">${loan.loan_icon}</div>
             <div class="emi-info">
                 <div class="emi-name">${loan.loan_name}</div>
-                <div class="emi-per-month">${inr(loan.emi_amount)} / month</div>
+                <div class="emi-per-month">${inr(loan.emi_amount)} / month · ${monthsLeft} months left</div>
             </div>
             ${isComplete
             ? '<span class="emi-badge">✅ Paid Off</span>'
-            : `<button class="del-btn" onclick="deleteEMI('${loan.id}')" title="Remove loan">🗑️</button>`
+            : `<button class="class-btn" onclick="editLoan('${loan.id}',${Number(loan.emi_amount)},${Number(loan.remaining_tenure)})">Edit</button><button class="class-btn" onclick="closeLoan('${loan.id}')">Close</button>`
         }
         </div>
         <div class="emi-progress-section">
@@ -828,10 +952,26 @@ function renderEMICard(loan) {
             </div>
             <div class="emi-tenure">
                 <span>${monthsPaid} of ${totalTenure} months paid</span>
-                <span>${isComplete ? 'Complete!' : `${monthsLeft} months left`}</span>
+                <span>${isComplete ? 'Complete!' : `Est. finish ${monthLabel(finish)}`}</span>
             </div>
         </div>
     </div>`;
+}
+
+async function editLoan(id, oldEmi, oldMonths) {
+    const name = prompt('Loan name'); if (name === null || !name.trim()) return;
+    const emi = Number(prompt('Monthly EMI amount', oldEmi)); if (!Number.isFinite(emi) || emi <= 0) return;
+    const months = Number(prompt('Remaining tenure in months', oldMonths)); if (!Number.isInteger(months) || months < 0) return;
+    const { error } = await db.from('emi_tracker').update({ loan_name:name.trim(), emi_amount:emi, remaining_tenure:months, is_active:months>0 }).eq('id',id);
+    if (error) { toast('❌ Could not update loan'); return; }
+    toast('Loan updated'); loadEMIList();
+}
+
+async function closeLoan(id) {
+    if (!confirm('Mark this loan as closed?')) return;
+    const { error } = await db.from('emi_tracker').update({ is_active:false, remaining_tenure:0 }).eq('id',id);
+    if (error) { toast('❌ Could not close loan'); return; }
+    toast('Loan closed'); loadEMIList();
 }
 
 // ─── Add EMI Modal ─────────────────────────────────────────────────────────────
@@ -985,12 +1125,10 @@ async function runEMIAutoDeduct() {
         // Cap so we don't go below 0 tenure
         const actualMissed = Math.min(missed, loan.remaining_tenure);
         const newRemaining = loan.remaining_tenure - actualMissed;
-        const newPaid = parseFloat(loan.total_paid) + parseFloat(loan.emi_amount) * actualMissed;
         const nowActive = newRemaining > 0;
 
         await db.from('emi_tracker').update({
             remaining_tenure: newRemaining,
-            total_paid: newPaid,
             last_deducted: thisFirstStr,
             is_active: nowActive,
         }).eq('id', loan.id);
